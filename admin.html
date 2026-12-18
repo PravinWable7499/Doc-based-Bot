@@ -1,0 +1,499 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Knowledge Base - Admin</title>
+  <style>
+    :root {
+      --bg: #eef1f8;
+      --card: #ffffff;
+      --text: #1b2333;
+      --muted: #6b7280;
+      --line: #e6e9f2;
+      --brand: #4f46e5;
+      --brand-2: #7c6cf2;
+      --soft: #f5f6fc;
+      --ok-bg: #dcfce7; --ok-text: #166534;
+      --warn-bg: #fef3c7; --warn-text: #92400e;
+      --gray-bg: #e5e7eb; --gray-text: #374151;
+      --err-bg: #fee2e2; --err-text: #991b1b;
+      --shadow: 0 4px 24px rgba(31, 41, 90, .08);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1020; --card: #161a2c; --text: #e7e9f3; --muted: #9aa1b5; --line: #262b44; --soft: #1d2136;
+        --ok-bg: #12351f; --ok-text: #86efac;
+        --warn-bg: #3a2c0d; --warn-text: #fcd34d;
+        --gray-bg: #2a2f45; --gray-text: #cbd5e1;
+        --err-bg: #3b1c1f; --err-text: #fca5a5;
+        --shadow: 0 4px 24px rgba(0, 0, 0, .4);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .topbar {
+      background: linear-gradient(135deg, var(--brand), var(--brand-2));
+      color: #fff;
+      padding: 16px 24px;
+      display: flex; align-items: center; gap: 12px;
+    }
+    .logo { width: 40px; height: 40px; border-radius: 12px; background: rgba(255, 255, 255, .22); display: grid; place-items: center; font-size: 22px; }
+    .topbar h1 { margin: 0; font-size: 18px; }
+    .topbar p { margin: 2px 0 0; font-size: 12.5px; opacity: .9; }
+    .topbar .grow { flex: 1; }
+    .topbar a, .topbar button.link {
+      color: #fff; text-decoration: none; font-size: 13px;
+      background: rgba(255, 255, 255, .18); border: none; cursor: pointer;
+      padding: 8px 14px; border-radius: 10px;
+    }
+    .topbar a:hover, .topbar button.link:hover { background: rgba(255, 255, 255, .3); }
+    .wrap { max-width: 980px; margin: 0 auto; padding: 22px 16px 60px; }
+
+    /* stats */
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px; }
+    @media (max-width: 640px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+    .stat { background: var(--card); border-radius: 14px; padding: 14px 16px; box-shadow: var(--shadow); }
+    .stat .n { font-size: 26px; font-weight: 700; }
+    .stat .l { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+    .stat.ok .n { color: #16a34a; }
+    .stat.warn .n { color: #d97706; }
+    .stat.err .n { color: #dc2626; }
+
+    .card { background: var(--card); border-radius: 16px; padding: 18px; margin-bottom: 16px; box-shadow: var(--shadow); }
+    .card h2 { margin: 0 0 12px; font-size: 16px; }
+
+    /* dropzone */
+    .drop {
+      border: 2px dashed var(--line);
+      border-radius: 14px;
+      padding: 26px 16px;
+      text-align: center;
+      cursor: pointer;
+      background: var(--soft);
+      transition: border-color .15s, background .15s;
+    }
+    .drop.over { border-color: var(--brand); background: rgba(79, 70, 229, .08); }
+    .drop .big { font-size: 32px; }
+    .drop p { margin: 6px 0 0; font-size: 14px; }
+    .drop small { color: var(--muted); }
+    .picked { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    .pick {
+      display: inline-flex; align-items: center; gap: 8px;
+      background: var(--soft); border: 1px solid var(--line);
+      padding: 5px 6px 5px 10px; border-radius: 999px; font-size: 13px; max-width: 100%;
+    }
+    .pick span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 240px; }
+    .pick button { border: none; background: var(--gray-bg); color: var(--gray-text); width: 20px; height: 20px; border-radius: 50%; cursor: pointer; line-height: 1; }
+    .actions { display: flex; gap: 10px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+
+    button.primary, button.ghost {
+      border: none; cursor: pointer; font-size: 14px; border-radius: 10px; padding: 10px 18px;
+    }
+    button.primary { background: linear-gradient(135deg, var(--brand), var(--brand-2)); color: #fff; }
+    button.primary:disabled { opacity: .45; cursor: not-allowed; }
+    button.ghost { background: var(--soft); color: var(--text); border: 1px solid var(--line); }
+    button.ghost:hover { border-color: var(--brand); }
+
+    .bar { height: 8px; background: var(--gray-bg); border-radius: 999px; overflow: hidden; margin-top: 12px; display: none; }
+    .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--brand), var(--brand-2)); transition: width .2s; }
+
+    .banner {
+      display: none;
+      background: var(--warn-bg); color: var(--warn-text);
+      border-radius: 14px; padding: 12px 16px; margin-bottom: 16px; font-size: 14px;
+    }
+    .banner .bar { display: block; background: rgba(0, 0, 0, .08); }
+
+    /* table */
+    .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+    .toolbar h2 { margin: 0; flex: 1; }
+    .search {
+      padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px;
+      background: var(--card); color: var(--text); font-size: 14px; min-width: 200px;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th { text-align: left; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; padding: 8px; border-bottom: 1px solid var(--line); }
+    td { padding: 11px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    .doc { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .doc .ico { width: 34px; height: 34px; border-radius: 9px; background: var(--soft); display: grid; place-items: center; flex: none; }
+    .doc .nm { word-break: break-all; font-weight: 500; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 12px; white-space: nowrap; }
+    .b-ready { background: var(--ok-bg); color: var(--ok-text); }
+    .b-indexing { background: var(--warn-bg); color: var(--warn-text); }
+    .b-queued { background: var(--gray-bg); color: var(--gray-text); }
+    .b-error { background: var(--err-bg); color: var(--err-text); }
+    .spin { width: 10px; height: 10px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
+    .del { border: none; background: none; cursor: pointer; color: var(--muted); padding: 6px; border-radius: 8px; }
+    .del:hover { background: var(--err-bg); color: var(--err-text); }
+    .prog { margin-top: 6px; min-width: 150px; }
+    .prog .track { height: 6px; background: var(--gray-bg); border-radius: 999px; overflow: hidden; }
+    .prog .track i { display: block; height: 100%; background: linear-gradient(90deg, var(--brand), var(--brand-2)); transition: width .4s; }
+    .prog small { display: block; margin-top: 3px; color: var(--muted); font-size: 11.5px; }
+    .empty { text-align: center; padding: 34px 10px; color: var(--muted); }
+    .empty .big { font-size: 36px; }
+    @media (max-width: 640px) { .hide-sm { display: none; } }
+
+    /* toasts + modal */
+    #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+    .toast { background: var(--card); border-left: 4px solid var(--brand); box-shadow: var(--shadow); padding: 10px 14px; border-radius: 10px; font-size: 14px; max-width: 320px; animation: rise .2s ease; }
+    .toast.ok { border-color: #16a34a; }
+    .toast.err { border-color: #dc2626; }
+    .modal { position: fixed; inset: 0; background: rgba(10, 12, 30, .55); display: none; place-items: center; z-index: 40; padding: 16px; }
+    .modal .box { background: var(--card); border-radius: 16px; padding: 22px; width: 100%; max-width: 360px; box-shadow: var(--shadow); }
+    .modal h3 { margin: 0 0 4px; }
+    .modal p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+    .modal input { width: 100%; padding: 11px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); font-size: 15px; margin-bottom: 12px; }
+    .modal .err { color: var(--err-text); font-size: 13px; min-height: 18px; margin: -4px 0 8px; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="logo">📚</div>
+    <div>
+      <h1>Knowledge base</h1>
+      <p>Manage the documents your chatbot can answer from</p>
+    </div>
+    <div class="grow"></div>
+    <button class="link" id="signout" style="display:none" type="button">Sign out</button>
+    <a href="/" target="_blank">Open chatbot ↗</a>
+  </div>
+
+  <div class="wrap">
+    <div class="stats">
+      <div class="stat"><div class="n" id="s-total">0</div><div class="l">Documents</div></div>
+      <div class="stat ok"><div class="n" id="s-ready">0</div><div class="l">Ready</div></div>
+      <div class="stat warn"><div class="n" id="s-busy">0</div><div class="l">Processing</div></div>
+      <div class="stat err"><div class="n" id="s-err">0</div><div class="l">Need attention</div></div>
+    </div>
+
+    <div class="banner" id="banner">
+      <div id="banner-text"></div>
+      <div class="bar"><i id="banner-bar"></i></div>
+    </div>
+
+    <div class="card">
+      <h2>Add documents</h2>
+      <div class="drop" id="drop" tabindex="0">
+        <div class="big">📄</div>
+        <p><b>Drag &amp; drop PDFs here</b> or click to browse</p>
+        <small>Any size, any number of files. Scanned (image-only) PDFs can't be read.</small>
+      </div>
+      <input type="file" id="files" accept="application/pdf,.pdf" multiple hidden>
+      <div class="picked" id="picked"></div>
+      <div class="bar" id="upbar"><i id="upbar-fill"></i></div>
+      <div class="actions">
+        <button class="primary" id="upload" type="button" disabled>Upload</button>
+        <button class="ghost" id="clear" type="button" style="display:none">Clear</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <h2>Documents</h2>
+        <input class="search" id="search" type="search" placeholder="Search documents...">
+        <button class="ghost" id="rescan" type="button" title="Re-read the docs folder and index anything new">Re-scan folder</button>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Document</th><th>Status</th><th class="hide-sm">Pages</th><th class="hide-sm">Size</th><th></th></tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="toasts"></div>
+
+  <div class="modal" id="modal">
+    <div class="box">
+      <h3>Admin key required</h3>
+      <p>Enter the admin key to manage documents.</p>
+      <input type="password" id="key" placeholder="Admin key" autocomplete="current-password">
+      <div class="err" id="key-err"></div>
+      <button class="primary" id="unlock" type="button" style="width:100%">Unlock</button>
+    </div>
+  </div>
+
+  <script>
+    const ERRORS = {
+      no_text: "No text found (scanned PDF?)",
+      unreadable_pdf: "Could not read this PDF",
+      ollama_down: "Ollama is not running. Start it, then Re-scan to continue.",
+      index_failed: "Indexing stopped. Click Re-scan to continue where it left off.",
+      model_missing: "Embedding model missing",
+      invalid_file: "Not a valid PDF",
+    };
+    const TRASH = '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/></svg>';
+
+    const $ = (id) => document.getElementById(id);
+    function el(tag, cls, text) {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text !== undefined) n.textContent = text;
+      return n;
+    }
+
+    let adminKey = "";
+    try { adminKey = sessionStorage.getItem("adminKey") || ""; } catch (e) {}
+    let docs = [];
+    let picked = [];
+    let uploading = false;
+
+    const headers = () => (adminKey ? { "X-Admin-Key": adminKey } : {});
+
+    // ---------- toasts ----------
+    function toast(text, kind) {
+      const n = el("div", "toast " + (kind || ""), text);
+      $("toasts").appendChild(n);
+      setTimeout(() => n.remove(), 4500);
+    }
+
+    // ---------- auth ----------
+    function showAuth(wrong) {
+      $("modal").style.display = "grid";
+      $("key-err").textContent = wrong ? "Wrong key. Please try again." : "";
+      $("key").focus();
+    }
+    function submitKey() {
+      adminKey = $("key").value;
+      try { sessionStorage.setItem("adminKey", adminKey); } catch (e) {}
+      $("modal").style.display = "none";
+      $("key").value = "";
+      load(true);
+    }
+    $("unlock").addEventListener("click", submitKey);
+    $("key").addEventListener("keydown", (e) => { if (e.key === "Enter") submitKey(); });
+    $("signout").addEventListener("click", () => {
+      adminKey = "";
+      try { sessionStorage.removeItem("adminKey"); } catch (e) {}
+      location.reload();
+    });
+
+    // ---------- helpers ----------
+    function fmtSize(bytes) {
+      if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + " KB";
+      return (bytes / 1024 / 1024).toFixed(1) + " MB";
+    }
+
+    function fmtEta(sec) {
+      if (sec == null || !isFinite(sec)) return "";
+      sec = Math.max(0, Math.round(sec));
+      if (sec < 60) return "~" + sec + " s left";
+      if (sec < 3600) return "~" + Math.round(sec / 60) + " min left";
+      return "~" + Math.floor(sec / 3600) + " h " + Math.round((sec % 3600) / 60) + " min left";
+    }
+    function pctOf(doc) {
+      return doc.progress_total ? Math.min(100, Math.round(doc.progress_done / doc.progress_total * 100)) : 0;
+    }
+
+    function badge(doc) {
+      const b = el("span", "badge b-" + doc.state);
+      if (doc.state === "indexing") b.appendChild(el("span", "spin"));
+      let label = { ready: "Ready", indexing: "Indexing", queued: "Waiting" }[doc.state] || (ERRORS[doc.error] || "Error");
+      if (doc.state === "indexing") {
+        label = doc.phase === "embedding" ? "Indexing " + pctOf(doc) + "%" : "Reading pages";
+      }
+      b.appendChild(document.createTextNode(label));
+      return b;
+    }
+
+    // ---------- render ----------
+    function renderStats(data) {
+      const ready = data.docs.filter(d => d.state === "ready").length;
+      const busy = data.docs.filter(d => d.state === "queued" || d.state === "indexing").length;
+      const err = data.docs.filter(d => d.state === "error").length;
+      $("s-total").textContent = data.docs.length;
+      $("s-ready").textContent = ready;
+      $("s-busy").textContent = busy;
+      $("s-err").textContent = err;
+
+      const banner = $("banner");
+      if (data.syncing && data.total > 0) {
+        const cur = data.docs.find(d => d.state === "indexing");
+        const frac = cur && cur.progress_total ? cur.progress_done / cur.progress_total : 0;
+        banner.style.display = "block";
+        let text = "Indexing file " + Math.min(data.done + 1, data.total) + " of " + data.total +
+          (data.current ? " \u2013 " + data.current : "");
+        if (cur && cur.phase === "embedding") {
+          text += " (" + pctOf(cur) + "%" + (cur.eta != null ? ", " + fmtEta(cur.eta) : "") + ")";
+        } else if (cur && cur.phase === "reading") {
+          text += " (reading pages)";
+        }
+        text += ". Big PDFs take a while the first time. You can keep using the chatbot, and indexing continues where it stopped if the server restarts.";
+        $("banner-text").textContent = text;
+        $("banner-bar").style.width = (((data.done + frac) / data.total) * 100) + "%";
+      } else {
+        banner.style.display = "none";
+      }
+    }
+
+    function renderRows() {
+      const q = $("search").value.trim().toLowerCase();
+      const list = docs.filter(d => !q || d.name.toLowerCase().includes(q));
+      const tbody = $("rows");
+      tbody.innerHTML = "";
+
+      if (!list.length) {
+        const tr = el("tr"); const td = el("td", "empty");
+        td.colSpan = 5;
+        td.appendChild(el("div", "big", docs.length ? "🔍" : "📭"));
+        td.appendChild(el("div", "", docs.length ? "No documents match your search." : "No documents yet. Add some PDFs above."));
+        tr.appendChild(td); tbody.appendChild(tr);
+        return;
+      }
+
+      list.forEach(doc => {
+        const tr = el("tr");
+
+        const c1 = el("td");
+        const wrap = el("div", "doc");
+        wrap.appendChild(el("div", "ico", "📄"));
+        wrap.appendChild(el("div", "nm", doc.name));
+        c1.appendChild(wrap);
+
+        const c2 = el("td"); c2.appendChild(badge(doc));
+        if (doc.state === "indexing" && doc.progress_total) {
+          const prog = el("div", "prog");
+          const track = el("div", "track"); const fill = el("i");
+          fill.style.width = pctOf(doc) + "%"; track.appendChild(fill);
+          const what = doc.phase === "embedding" ? " chunks" : " pages";
+          const eta = doc.phase === "embedding" ? fmtEta(doc.eta) : "";
+          prog.append(track, el("small", "", doc.progress_done + " / " + doc.progress_total + what + (eta ? " \u00b7 " + eta : "")));
+          c2.appendChild(prog);
+        }
+        const c3 = el("td", "hide-sm", doc.pages ? String(doc.pages) : "-");
+        const c4 = el("td", "hide-sm", fmtSize(doc.size));
+
+        const c5 = el("td");
+        const del = el("button", "del");
+        del.type = "button";
+        del.title = "Delete";
+        del.innerHTML = TRASH;               // fixed icon markup, no user data
+        del.addEventListener("click", () => removeDoc(doc.name));
+        c5.appendChild(del);
+
+        tr.append(c1, c2, c3, c4, c5);
+        tbody.appendChild(tr);
+      });
+    }
+
+    async function load(announce) {
+      try {
+        const res = await fetch("/api/admin/docs", { headers: headers() });
+        if (res.status === 401) { showAuth(!!adminKey && announce); return; }
+        const data = await res.json();
+        docs = data.docs;
+        $("signout").style.display = adminKey ? "inline-block" : "none";
+        renderStats(data);
+        renderRows();
+      } catch (e) {
+        if (announce) toast("Could not reach the server.", "err");
+      }
+    }
+
+    // ---------- picking files ----------
+    function renderPicked() {
+      const box = $("picked");
+      box.innerHTML = "";
+      picked.forEach((f, i) => {
+        const chip = el("div", "pick");
+        chip.appendChild(el("span", "", f.name + " (" + fmtSize(f.size) + ")"));
+        const x = el("button", "", "×");
+        x.type = "button";
+        x.addEventListener("click", () => { picked.splice(i, 1); renderPicked(); });
+        chip.appendChild(x);
+        box.appendChild(chip);
+      });
+      $("upload").disabled = !picked.length || uploading;
+      $("upload").textContent = picked.length ? "Upload " + picked.length + " file" + (picked.length > 1 ? "s" : "") : "Upload";
+      $("clear").style.display = picked.length ? "inline-block" : "none";
+    }
+
+    function addFiles(fileList) {
+      let skipped = 0;
+      Array.from(fileList).forEach(f => {
+        if (/\.pdf$/i.test(f.name)) picked.push(f); else skipped++;
+      });
+      if (skipped) toast(skipped + " file(s) skipped (only PDFs are allowed).", "err");
+      renderPicked();
+    }
+
+    const drop = $("drop");
+    drop.addEventListener("click", () => $("files").click());
+    drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") $("files").click(); });
+    $("files").addEventListener("change", (e) => { addFiles(e.target.files); e.target.value = ""; });
+    ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+    drop.addEventListener("drop", (e) => addFiles(e.dataTransfer.files));
+    $("clear").addEventListener("click", () => { picked = []; renderPicked(); });
+
+    // ---------- upload (progress bar sathi XHR) ----------
+    $("upload").addEventListener("click", () => {
+      if (!picked.length || uploading) return;
+      const form = new FormData();
+      picked.forEach(f => form.append("pdfs", f));
+
+      uploading = true;
+      renderPicked();
+      const bar = $("upbar"), fill = $("upbar-fill");
+      bar.style.display = "block";
+      fill.style.width = "0";
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/admin/upload");
+      if (adminKey) xhr.setRequestHeader("X-Admin-Key", adminKey);
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) fill.style.width = (e.loaded / e.total * 100) + "%"; };
+      xhr.onload = () => {
+        uploading = false;
+        bar.style.display = "none";
+        if (xhr.status === 401) { showAuth(true); renderPicked(); return; }
+        try {
+          const data = JSON.parse(xhr.responseText);
+          if (data.saved.length) toast(data.saved.length + " document(s) uploaded. Indexing started.", "ok");
+          if (data.rejected.length) toast("Skipped (not a valid PDF): " + data.rejected.map(r => r.name).join(", "), "err");
+          picked = [];
+        } catch (e) { toast("Upload failed.", "err"); }
+        renderPicked();
+        load();
+      };
+      xhr.onerror = () => {
+        uploading = false;
+        bar.style.display = "none";
+        toast("Upload failed. Is the server running?", "err");
+        renderPicked();
+      };
+      xhr.send(form);
+    });
+
+    // ---------- other actions ----------
+    $("rescan").addEventListener("click", async () => {
+      await fetch("/api/admin/rescan", { method: "POST", headers: headers() });
+      toast("Re-scan started.", "ok");
+      load();
+    });
+
+    async function removeDoc(name) {
+      if (!confirm("Delete \"" + name + "\"? The chatbot will stop using it.")) return;
+      await fetch("/api/admin/docs/" + encodeURIComponent(name), { method: "DELETE", headers: headers() });
+      toast("Deleted " + name, "ok");
+      load();
+    }
+
+    $("search").addEventListener("input", renderRows);
+
+    renderPicked();
+    load(true);
+    setInterval(load, 3000);
+  </script>
+</body>
+</html>
