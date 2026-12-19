@@ -1,13 +1,14 @@
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 import io
 import json
-import logging
 import math
 import os
 import re
+import subprocess
+import sys
 import threading
+import time
 import uuid
 from collections import Counter
 from datetime import date
@@ -16,10 +17,7 @@ from pathlib import Path
 import numpy as np
 import requests
 from flask import Flask, Response, jsonify, request, send_from_directory, stream_with_context
-from pypdf import PdfReader
 from werkzeug.utils import secure_filename
-
-logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 # =====================================================
 # SETTINGS
@@ -29,8 +27,10 @@ DOCS_DIR = Path(os.getenv("DOCS_DIR", BASE_DIR / "docs"))   # PDFs ithe sathvlya
 INDEX_DIR = BASE_DIR / "index_cache"                        # embeddings cache ithe
 
 OLLAMA = "http://localhost:11434"
-CHAT_MODEL = os.getenv("CHAT_MODEL", "llama3.2")             # jast fast pahije: llama3.2:1b
-EMBED_MODEL = "nomic-embed-text"
+CHAT_MODEL = os.getenv("CHAT_MODEL", "llama3.2:1b")   # 1b: tumchya PC var chaangla ani jaldi uttar             # jast fast pahije: llama3.2:1b
+# Indexing khup slow vatla tar lahan model: ollama pull all-minilm ; set EMBED_MODEL=all-minilm ; set CHUNK_SIZE=700 ; set OVERLAP=70
+# (model badalla ki sagalya PDFs parat index hotil)
+EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 
 # Admin page cha password. Set kela tar upload/delete la key lagte.
 #   Windows:  set ADMIN_KEY=tumcha_password
@@ -39,16 +39,23 @@ HOST = os.getenv("HOST", "127.0.0.1")   # network var dyaycha asel tar 0.0.0.0
 PORT = int(os.getenv("PORT", "5000"))
 
 TOP_K = 4                 # kiti chunks model la dyaycha
-CHUNK_SIZE = 1000         # characters
-OVERLAP = 100
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1000"))   # characters
+OVERLAP = int(os.getenv("OVERLAP", "100"))
 NUM_CTX = 8192            # sarvakade ekach thevla (badalla tar Ollama model parat load karto)
-MAX_ANSWER_TOKENS = 300
+MAX_ANSWER_TOKENS = 450
 
 # "Kiti aahet?", "sagle sang" sarkhya prashnansathi jast vachto (broad mode)
 BROAD_K = 10              # kiti best chunks varun document olakhaychi
 BROAD_MAX_CHUNKS = 8      # ek document che kamal kiti chunks vachaychi (outline baki cover karto)
 MAX_BROAD_TOKENS = 450    # lamb list sathi motha uttar chalto
+MAX_EXPLAIN_TOKENS = 1600  # 'explain / describe' sathi vistrut uttar
+EXPLAIN_MAX_CHUNKS = 24   # 'explain all' sathi ek document che kamal kiti chunks vachaychi
 HISTORY_MESSAGES = 6
+# Indexing chalu astana PC halat asel (CPU 100%) tar: set EMBED_THREADS=2  (kami = PC halka, pan indexing thoda slow)
+EMBED_THREADS = int(os.getenv("EMBED_THREADS", "0"))     # 0 = Ollama cha default (sagle cores)
+EMBED_BATCH = int(os.getenv("EMBED_BATCH", "16"))     # kiti chunks ek veli embed karaychi
+CHECKPOINT_EVERY = 8                                 # pratyek 8 batches nantar progress disk var (resume sathi)
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "4096"))  # PDF motha asla tari chalto
 INDEX_VERSION = "v2"      # indexing logic badalli ki he badla, mhanje cache navin hote
 
 # Navin bhasha add karaychi asel tar ithe ek line add kara
@@ -61,7 +68,7 @@ LANGUAGES = {
 DEFAULT_LANG = "en"
 
 app = Flask(__name__, static_folder=None)
-app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024  # ek veli upload cha total limit
+app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024  # ek veli upload cha total limit (khup motha)
 
 # =====================================================
 # BOT CHA SWABHAV
@@ -70,8 +77,8 @@ PERSONA = (
     "You are a warm, friendly assistant named Kat, chatting with someone about their "
     "company documents. Talk like a helpful colleague: natural, relaxed, and "
     "human, never robotic. Use plain everyday words and contractions (it's, you'll). "
-    "Never say phrases like 'based on the excerpts', 'according to the excerpts', "
-    "or 'as an AI'. Call it 'the document' or 'the policy' if you need to mention it."
+    "Never say phrases like 'according to the notes', 'based on the notes', 'based on the "
+    "excerpts' or 'as an AI'. Call it 'the document' or 'the policy' if you need to mention it."
 )
 
 SMALL_TALK_PROMPT = (
@@ -88,14 +95,32 @@ SMALL_TALK_PROMPT = (
 
 ANSWER_PROMPT = (
     PERSONA + " Answer the person's question using ONLY the document notes below. "
-    "Give the direct answer first, in 1-3 short sentences, like you're explaining it to "
-    "a friend. Include the important numbers, dates or conditions. If notes from "
+    "Copy numbers, dates and names exactly as they appear in the notes. Never do arithmetic "
+    "and never invent totals; if the notes state a number, use that number. "
+    "Never say 'according to the notes' or 'the document notes'. If notes from "
     "different documents say different things, mention which document each comes from. "
     "Never mention page numbers. Don't add disclaimers or tell them to check with HR. If they ask about the "
     "documents and the answer isn't in the notes, say honestly that you couldn't find "
     "it in the documents, and offer to help with something else. If their message "
     "isn't a question about the documents (chat, thanks, feedback), just reply "
     "naturally and never claim information is missing."
+)
+
+STYLE_SHORT = (
+    "Answer in 3-6 sentences. Start with the direct answer, then describe it: what it is, "
+    "the conditions or steps involved, and the important numbers, dates or names from the notes. "
+    "Write it as a natural explanation to a colleague, not a single bare line. "
+    "If the notes list several items, name them in a short sentence or a brief list."
+)
+
+STYLE_EXPLAIN = (
+    "The person wants a full explanation. Write a clear, well-organised answer: a short intro, "
+    "intro, then the details as short paragraphs or a list. Cover every relevant part of the "
+    "notes (what each part is, how it works, how the parts connect, and the important numbers "
+    "or conditions), roughly 150-300 words. If their message is a short follow-up like "
+    "'explain me all' or 'tell me more', explain the topic of their previous question in full "
+    "instead of repeating the earlier answer or restating the question. If it is unclear what "
+    "they want explained, ask which topic they mean."
 )
 
 BROAD_NOTE = (
@@ -124,10 +149,22 @@ def is_small_talk(text):
 
 
 BROAD_RE = re.compile(
-    r"\b(how many|count|counts|counting|number of|total|list|summari\w*|summary|"
-    r"overview|steps|compare|comparison|differences?|names of)\b",
+    r"\b(how many|count|counts|counting|number of|total|list|steps|compare|comparison|"
+    r"differences?|names of)\b",
     re.I,
 )
+
+EXPLAIN_RE = re.compile(
+    r"\b(explain|describe|elaborate|in detail|details?|detailed|tell me more|tell me everything|"
+    r"walk me through|all about|more about|summari\w*|summary|overview|in[- ]depth|"
+    r"break (?:it )?down|how (?:does|do|to|can|should)|why)\b",
+    re.I,
+)
+
+
+def is_explain_question(text):
+    """'explain', 'describe', 'how does X work', 'tell me more' : vistrut uttar pahije."""
+    return bool(EXPLAIN_RE.search(text))
 
 
 def is_broad_question(text):
@@ -191,19 +228,31 @@ def build_outline(term, items, limit=60):
     return lines
 
 
-def pick_chunks(scores, meta, broad):
+def pick_chunks(scores, meta, broad, explain=False):
     """Konte chunks model la dyaychi te nivadto. -> (chunk indexes, main document ya None)"""
     order = np.argsort(scores)[::-1]
-    if not broad:
+    if not broad and not explain:
         return list(order[:TOP_K]), None
+
+    cap = EXPLAIN_MAX_CHUNKS if explain else BROAD_MAX_CHUNKS
+    if explain and not broad:
+        # Sarvat jawalcha chunk konta document cha te dhar. Tyatle jast chunks asle tar tya document madhun vacha.
+        best = list(order[:6])
+        main = meta[best[0]][0]
+        if sum(1 for i in best if meta[i][0] == main) >= 3:
+            idxs = [i for i, (f, _) in enumerate(meta) if f == main]
+            if len(idxs) > cap:
+                idxs = sorted(idxs, key=lambda i: scores[i], reverse=True)[:cap]
+            return sorted(idxs), main
+        return sorted(order[:TOP_K * 2]), None
 
     best = list(order[:BROAD_K])
     main, hits = Counter(meta[i][0] for i in best).most_common(1)[0]
     if hits / len(best) >= 0.6:
         # prashna mainly ek documentcha aahe: tya documentche (jast) pages kramane vacha
         idxs = [i for i, (f, _) in enumerate(meta) if f == main]
-        if len(idxs) > BROAD_MAX_CHUNKS:
-            idxs = sorted(idxs, key=lambda i: scores[i], reverse=True)[:BROAD_MAX_CHUNKS]
+        if len(idxs) > cap:
+            idxs = sorted(idxs, key=lambda i: scores[i], reverse=True)[:cap]
         return sorted(idxs), main
     return sorted(best), None
 
@@ -317,14 +366,9 @@ def get_pages(name):
         pages = json.loads(disk.read_text(encoding="utf-8"))
     except Exception:
         try:
-            pages = [(p.extract_text() or "") for p in PdfReader(str(DOCS_DIR / name)).pages]
+            pages = extract_pages(DOCS_DIR / name, disk)
         except Exception:
             return []
-        try:
-            INDEX_DIR.mkdir(exist_ok=True)
-            disk.write_text(json.dumps(pages), encoding="utf-8")
-        except Exception:
-            pass
     PAGE_TEXT[name] = (f["hash"], pages)
     return pages
 
@@ -477,7 +521,7 @@ def answer_count(question, scope_doc, scores, names_arr, lang):
         ranges = "; ".join(f"{r[0][1]}\u2013{r[-1][1]}" for r in runs)
         text = T["sets"].format(n=total, things=word, doc=doc, k=len(runs), ranges=ranges)
 
-    if LIST_RE.search(question):
+    if True:   # count sobat navanchi yadi nehmi dakhvaychi
         items = [it for r in runs for it in r][:80]
         lines = [f"- {p}. {title}" if title else f"- {p}" for _, p, title, _ in items]
         text += "\n\n" + T["list_head"] + "\n" + "\n".join(lines)
@@ -535,14 +579,14 @@ def warm_up():
 
 def embed(texts, kind="doc"):
     """Ollama kadun embeddings (normalize kelele). nomic model la prefix lagto."""
-    prefix = "search_document: " if kind == "doc" else "search_query: "
+    prefix = ("search_document: " if kind == "doc" else "search_query: ") if "nomic" in EMBED_MODEL else ""
     vectors = []
-    batch_size = 64 if kind == "doc" else 16
-    for i in range(0, len(texts), batch_size):
-        batch = [prefix + t for t in texts[i:i + batch_size]]
+    for i in range(0, len(texts), EMBED_BATCH):
+        batch = [prefix + t for t in texts[i:i + EMBED_BATCH]]
         r = requests.post(
             f"{OLLAMA}/api/embed",
-            json={"model": EMBED_MODEL, "input": batch, "keep_alive": "30m"},
+            json={"model": EMBED_MODEL, "input": batch, "keep_alive": "30m",
+                  **({"options": {"num_thread": EMBED_THREADS}} if EMBED_THREADS > 0 else {})},
             timeout=600,
         )
         r.raise_for_status()
@@ -559,28 +603,6 @@ def make_chunks(text):
             chunks.append(piece)
         start += CHUNK_SIZE - OVERLAP
     return chunks
-
-
-def _extract_single_page(args):
-    page_no, page = args
-    try:
-        return page_no, (page.extract_text() or "").strip()
-    except Exception:
-        return page_no, ""
-
-
-def extract_chunks(data):
-    """PDF -> (chunks, tyanche page numbers). Page number sources sathi lagto."""
-    reader = PdfReader(io.BytesIO(data), strict=False)
-    pages_list = list(enumerate(reader.pages, start=1))
-    with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as pool:
-        extracted = list(pool.map(_extract_single_page, pages_list))
-    texts, pages = [], []
-    for page_no, page_text in extracted:
-        for piece in make_chunks(page_text):
-            texts.append(piece)
-            pages.append(page_no)
-    return texts, pages
 
 
 def file_hash(path):
@@ -607,15 +629,124 @@ def load_cache(key):
         return None
 
 
-def save_cache(key, texts, pages, matrix):
+class Cancelled(Exception):
+    """Admin ne document delete kela / badalla: indexing madhech thamba."""
+
+
+CANCEL = set()   # jya files cha indexing thambavaycha aahe tyanche naav
+
+
+def _atomic_text(path, text):
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _atomic_npy(path, arr):
+    tmp = path.with_name(path.stem + ".tmp.npy")
+    np.save(tmp, arr)
+    os.replace(tmp, path)
+
+
+EXTRACT_SCRIPT = BASE_DIR / "pdf_extract.py"
+
+
+def extract_pages(path, out_path, progress=None, should_stop=None):
+    """pdf_extract.py vegla process madhe chalvto (server halat nahi). -> [page texts]"""
+    INDEX_DIR.mkdir(exist_ok=True)
+    cmd = [sys.executable, str(EXTRACT_SCRIPT), str(path), str(out_path)]
+    flags = 0x08000000 if os.name == "nt" else 0          # Windows var console window nako
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, creationflags=flags)
+    result = None
     try:
-        INDEX_DIR.mkdir(exist_ok=True)
-        (INDEX_DIR / f"{key}.json").write_text(
-            json.dumps({"texts": texts, "pages": pages}), encoding="utf-8"
-        )
-        np.save(INDEX_DIR / f"{key}.npy", matrix)
+        for line in proc.stdout:
+            parts = line.split()
+            if not parts:
+                continue
+            if parts[0] == "ENGINE":
+                print("PDF engine:", parts[1], "-", Path(path).name)
+            elif parts[0] == "PROGRESS" and progress:
+                progress("reading", int(parts[1]), int(parts[2]))
+            elif parts[0] in ("OK", "ERR"):
+                result = parts
+            if should_stop and should_stop():
+                proc.kill()
+                raise Cancelled()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+    if not result or result[0] != "OK":
+        code = result[1] if result and len(result) > 1 else "unreadable_pdf"
+        raise ValueError("no_text" if code == "no_text" else "unreadable_pdf")
+    return json.loads(Path(out_path).read_text(encoding="utf-8"))
+
+
+def read_pdf_chunks(path, fhash, progress, should_stop):
+    """PDF vacha ani chunks kara. Page text disk var save hote (count prashnansathi pan vaprat yete)."""
+    pages_file = INDEX_DIR / f"{fhash}.pages.json"
+    try:
+        page_texts = json.loads(pages_file.read_text(encoding="utf-8"))   # aadhi kadhlele asel tar parat nahi
     except Exception:
-        pass  # cache save fail zale tari chatbot chalto
+        page_texts = extract_pages(path, pages_file, progress, should_stop)
+    texts, pages = [], []
+    for i, t in enumerate(page_texts, 1):
+        for piece in make_chunks(t):
+            texts.append(piece)
+            pages.append(i)
+    return texts, pages
+
+
+def save_stage(key, texts, pages):
+    """Vachun zalyavar text save (embedding madhe kahi zale tari parat vachaychi garaj nahi)."""
+    INDEX_DIR.mkdir(exist_ok=True)
+    _atomic_text(INDEX_DIR / f"{key}.json", json.dumps({"texts": texts, "pages": pages}))
+
+
+def load_stage(key):
+    try:
+        data = json.loads((INDEX_DIR / f"{key}.json").read_text(encoding="utf-8"))
+        return data["texts"], data["pages"]
+    except Exception:
+        return None
+
+
+def save_matrix(key, matrix):
+    INDEX_DIR.mkdir(exist_ok=True)
+    _atomic_npy(INDEX_DIR / f"{key}.npy", matrix)
+    try:
+        (INDEX_DIR / f"{key}.part.npy").unlink()
+    except FileNotFoundError:
+        pass
+
+
+def embed_resumable(key, texts, progress, should_stop):
+    """Embeddings tayar kara. Pratyek kahi batches nantar disk var save, mhanun restart/error nantar
+    jithe thambla tithun suru hote. Progress ani ETA sobat."""
+    part = INDEX_DIR / f"{key}.part.npy"
+    parts, start, total = [], 0, len(texts)
+    try:
+        if part.exists():
+            old = np.load(part)
+            if 0 < len(old) <= total:
+                parts, start = [old], len(old)
+    except Exception:
+        parts, start = [], 0
+
+    progress("embedding", start, total, None)
+    started, batches = time.time(), 0
+    for i in range(start, total, EMBED_BATCH):
+        if should_stop():
+            raise Cancelled()
+        parts.append(embed(texts[i:i + EMBED_BATCH], "doc"))
+        done = min(i + EMBED_BATCH, total)
+        eta = (time.time() - started) / (done - start) * (total - done)
+        progress("embedding", done, total, eta)
+        batches += 1
+        if batches % CHECKPOINT_EVERY == 0 and done < total:
+            INDEX_DIR.mkdir(exist_ok=True)
+            _atomic_npy(part, np.vstack(parts))
+    return np.vstack(parts)
 
 
 def rebuild_index():
@@ -642,7 +773,7 @@ def list_pdf_paths():
 
 
 def sync_docs():
-    """docs/ folder madhle PDFs index kara. Navin/badalleli index hote, baki skip."""
+    """docs/ folder madhle PDFs index kara. Navin/badalleli index hote, baki skip. Chhote PDFs aadhi."""
     paths = list_pdf_paths()
 
     # delete zalelya files kadha
@@ -657,30 +788,47 @@ def sync_docs():
 
     # konti files index karaychi aahet te shodha
     todo = []
-    for name, path in sorted(paths.items()):
+    for name, path in paths.items():
         fhash = file_hash(path)
         if FILES.get(name, {}).get("hash") == fhash:
             STATUS[name] = {"state": "ready"}
             continue
         STATUS[name] = {"state": "queued"}
         todo.append((name, path, fhash))
+    todo.sort(key=lambda t: t[1].stat().st_size)   # chhote aadhi: motha PDF baki sagalyanna rokat nahi
 
     SYNC.update(total=len(todo), done=0)
 
     for name, path, fhash in todo:
         SYNC["current"] = name
-        STATUS[name] = {"state": "indexing"}
+        CANCEL.discard(name)
+        if not path.exists():           # indexing chya aadhich delete zali
+            SYNC["done"] += 1
+            continue
+
+        def progress(phase, done, total, eta=None, name=name):
+            STATUS[name] = {"state": "indexing", "phase": phase, "done": done, "total": total, "eta": eta}
+
+        def should_stop(name=name, path=path):
+            return name in CANCEL or not path.exists()
+
+        progress("reading", 0, 0)
         try:
             key = cache_key(fhash)
             cached = load_cache(key)
             if cached:
                 texts, pages, matrix = cached
             else:
-                texts, pages = extract_chunks(path.read_bytes())
-                if not texts:
-                    raise ValueError("no_text")
-                matrix = embed(texts, "doc")
-                save_cache(key, texts, pages, matrix)
+                stage = load_stage(key)          # aadhi vachun zale asel tar parat vachat nahi
+                if stage:
+                    texts, pages = stage
+                else:
+                    texts, pages = read_pdf_chunks(path, fhash, progress, should_stop)
+                    if not texts:
+                        raise ValueError("no_text")
+                    save_stage(key, texts, pages)
+                matrix = embed_resumable(key, texts, progress, should_stop)
+                save_matrix(key, matrix)
             toks = [set(tokenize(t)) for t in texts]
             file_df = Counter()
             for tk in toks:
@@ -688,17 +836,22 @@ def sync_docs():
             FILES[name] = {"hash": fhash, "texts": texts, "pages": pages, "matrix": matrix,
                            "tokens": toks, "df": file_df}
             STATUS[name] = {"state": "ready"}
+        except Cancelled:
+            STATUS.pop(name, None)
+            FILES.pop(name, None)
+            CANCEL.discard(name)
         except requests.ConnectionError:
-            STATUS[name] = {"state": "error", "error": "ollama_down"}
+            STATUS[name] = {"state": "error", "error": "ollama_down"}   # jithe thambla tithun resume hoil
             FILES.pop(name, None)
         except requests.HTTPError:
             STATUS[name] = {"state": "error", "error": "model_missing"}
             FILES.pop(name, None)
-        except ValueError:
-            STATUS[name] = {"state": "error", "error": "no_text"}
+        except ValueError as e:
+            STATUS[name] = {"state": "error", "error": "unreadable_pdf" if str(e) == "unreadable_pdf" else "no_text"}
             FILES.pop(name, None)
-        except Exception:
-            STATUS[name] = {"state": "error", "error": "unreadable_pdf"}
+        except Exception as e:
+            print("Indexing error:", name, e)
+            STATUS[name] = {"state": "error", "error": "index_failed"}   # Re-scan kele ki jithe thambla tithun suru
             FILES.pop(name, None)
         finally:
             SYNC["done"] += 1
@@ -774,6 +927,7 @@ def chat():
 
     small_talk = is_small_talk(question)
     broad = False
+    explain = False
     try:
         if small_talk:
             system = f"{SMALL_TALK_PROMPT}\n\nAlways reply in {language_name}."
@@ -785,11 +939,12 @@ def chat():
                 return error("no_documents", 400)
 
             # chhota follow-up ("and for interns?") asel tar aadhcha prashna pan joda
-            query = question
+            query, prev_q = question, ""
             if len(question.split()) < 6:
                 for m in reversed(history[:-1]):
-                    if m.get("role") == "user":
-                        query = f"{m['content']} {question}"
+                    if m.get("role") == "user" and not is_small_talk(str(m.get("content", ""))):
+                        prev_q = str(m["content"])
+                        query = f"{prev_q} {question}"
                         break
 
             qv = embed([query], "query")[0]
@@ -802,6 +957,7 @@ def chat():
                 scores = np.where(names_arr == scope_doc, scores, -1.0)
 
             broad = is_broad_question(question)
+            explain = is_explain_question(question)
 
             # "How many questions / agents / steps ...?" -> AI nahi, code mojto (exact)
             if broad and is_count_question(question):
@@ -809,7 +965,22 @@ def chat():
                 if counted:
                     return stream_text(counted)
 
-            chosen, main_doc = pick_chunks(scores, meta, broad)
+            chosen, main_doc = pick_chunks(scores, meta, broad, explain)   # explain: jast context
+
+            items_txt = ""
+            if explain:
+                ex_term = target_words(prev_q or question)[0]
+                ex_doc = scope_doc or main_doc
+                if ex_term and ex_doc:
+                    res = scan_doc(ex_term, ex_doc)
+                    if res:
+                        its = [it for r in res[0] for it in r]
+                        items_txt = (
+                            "Items found in the document, in order. Cover ALL of them, one by one, "
+                            "with the name and a short description of each:\n"
+                            + "\n".join(f"- {p}. {t}" if t else f"- {p}" for _, p, t, _ in its)
+                            + "\n\n"
+                        )
             blocks = [f"[Document: {Path(meta[i][0]).stem}, page {meta[i][1]}]\n{texts[i]}" for i in chosen]
 
             outline_txt = ""
@@ -833,11 +1004,13 @@ def chat():
                     )
 
             system = (
-                f"{ANSWER_PROMPT}\n"
-                f"{BROAD_NOTE if broad else ''}\n\n"
+                f"{ANSWER_PROMPT} {STYLE_EXPLAIN if explain else STYLE_SHORT}\n"
+                f"{BROAD_NOTE if broad else ''}\n"
+                + (f'What they asked just before: "{prev_q}"\n' if prev_q else "")
+                + "\n"
                 f"Today's date is {date.today().strftime('%d %B %Y')}. "
                 f"Always reply in {language_name}, even if the documents are in another language.\n\n"
-                + outline_txt +
+                + outline_txt + items_txt +
                 "Document notes:\n" + "\n\n---\n\n".join(blocks)
             )
 
@@ -849,8 +1022,8 @@ def chat():
 
     options = {
         "num_ctx": NUM_CTX,
-        "num_predict": MAX_BROAD_TOKENS if broad else MAX_ANSWER_TOKENS,
-        "temperature": 0.1 if broad else (0.7 if small_talk else 0.3),
+        "num_predict": MAX_EXPLAIN_TOKENS if explain else (MAX_BROAD_TOKENS if broad else MAX_ANSWER_TOKENS),
+        "temperature": 0.1 if broad else (0.7 if small_talk else 0.2),
     }
 
     def generate():
@@ -909,6 +1082,10 @@ def admin_docs():
             "error": st.get("error"),
             "chunks": len(f["texts"]) if f else 0,
             "pages": max(f["pages"]) if f and f["pages"] else 0,
+            "phase": st.get("phase"),          # reading / embedding
+            "progress_done": st.get("done", 0),
+            "progress_total": st.get("total", 0),
+            "eta": st.get("eta"),              # sekond
         })
     return jsonify(
         docs=docs,
@@ -930,11 +1107,16 @@ def admin_upload():
         name = secure_filename(original)
         stem = Path(name).stem or uuid.uuid4().hex[:8]  # Marathi naav asel tar fallback
         name = stem + ".pdf"
-        data = f.read()
-        if not data.startswith(b"%PDF"):
+        head = f.stream.read(5)
+        f.stream.seek(0)
+        if not head.startswith(b"%PDF"):
             rejected.append({"name": original, "error": "invalid_file"})
             continue
-        (DOCS_DIR / name).write_bytes(data)
+        tmp = DOCS_DIR / (name + ".uploading")   # adhurya file index hot nahi (.pdf navhe)
+        f.save(tmp)
+        os.replace(tmp, DOCS_DIR / name)
+        if STATUS.get(name, {}).get("state") == "indexing":
+            CANCEL.add(name)                      # junya version cha indexing thamba, navin suru hoil
         saved.append(name)
     if saved:
         start_sync()
@@ -947,6 +1129,7 @@ def admin_delete(name):
         return error("unauthorized", 401)
     path = DOCS_DIR / secure_filename(name)
     if path.suffix.lower() == ".pdf" and path.is_file():
+        CANCEL.add(path.name)       # indexing chalu asel tar thambel
         path.unlink()
         start_sync()
         return jsonify(ok=True)

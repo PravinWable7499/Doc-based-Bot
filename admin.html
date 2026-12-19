@@ -113,10 +113,6 @@
     /* table */
     .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
     .toolbar h2 { margin: 0; flex: 1; }
-    .search {
-      padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px;
-      background: var(--card); color: var(--text); font-size: 14px; min-width: 200px;
-    }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
     th { text-align: left; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; padding: 8px; border-bottom: 1px solid var(--line); }
     td { padding: 11px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
@@ -200,7 +196,6 @@
     <div class="card">
       <div class="toolbar">
         <h2>Documents</h2>
-        <input class="search" id="search" type="search" placeholder="Search documents...">
         <button class="ghost" id="rescan" type="button" title="Re-read the docs folder and index anything new">Re-scan folder</button>
       </div>
       <table>
@@ -338,16 +333,15 @@
     }
 
     function renderRows() {
-      const q = $("search").value.trim().toLowerCase();
-      const list = docs.filter(d => !q || d.name.toLowerCase().includes(q));
+      const list = docs;
       const tbody = $("rows");
       tbody.innerHTML = "";
 
       if (!list.length) {
         const tr = el("tr"); const td = el("td", "empty");
         td.colSpan = 5;
-        td.appendChild(el("div", "big", docs.length ? "🔍" : "📭"));
-        td.appendChild(el("div", "", docs.length ? "No documents match your search." : "No documents yet. Add some PDFs above."));
+        td.appendChild(el("div", "big", "📭"));
+        td.appendChild(el("div", "", "No documents yet. Add some PDFs above."));
         tr.appendChild(td); tbody.appendChild(tr);
         return;
       }
@@ -488,8 +482,6 @@
       toast("Deleted " + name, "ok");
       load();
     }
-
-    $("search").addEventListener("input", renderRows);
 
     renderPicked();
     load(true);
