@@ -1,4 +1,4 @@
-import hashlib
+import hashlib  #Accuracy in quen 2.5:3b
 import hmac
 import io
 import json
@@ -27,7 +27,7 @@ DOCS_DIR = Path(os.getenv("DOCS_DIR", BASE_DIR / "docs"))   # PDFs ithe sathvlya
 INDEX_DIR = BASE_DIR / "index_cache"                        # embeddings cache ithe
 
 OLLAMA = "http://localhost:11434"
-CHAT_MODEL = os.getenv("CHAT_MODEL", "llama3.2:1b")   # 1b: tumchya PC var chaangla ani jaldi uttar             # jast fast pahije: llama3.2:1b
+CHAT_MODEL = os.getenv("CHAT_MODEL", "qwen2.5:3b")   # 1b: tumchya PC var chaangla ani jaldi uttar             # jast fast pahije: llama3.2:1b
 # Indexing khup slow vatla tar lahan model: ollama pull all-minilm ; set EMBED_MODEL=all-minilm ; set CHUNK_SIZE=700 ; set OVERLAP=70
 # (model badalla ki sagalya PDFs parat index hotil)
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
@@ -41,15 +41,15 @@ PORT = int(os.getenv("PORT", "5000"))
 TOP_K = 4                 # kiti chunks model la dyaycha
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "1000"))   # characters
 OVERLAP = int(os.getenv("OVERLAP", "100"))
-NUM_CTX = 8192            # sarvakade ekach thevla (badalla tar Ollama model parat load karto)
+NUM_CTX = 4096            # chhota context = prompt process karayla kami vel            # sarvakade ekach thevla (badalla tar Ollama model parat load karto)
 MAX_ANSWER_TOKENS = 450
 
 # "Kiti aahet?", "sagle sang" sarkhya prashnansathi jast vachto (broad mode)
 BROAD_K = 10              # kiti best chunks varun document olakhaychi
 BROAD_MAX_CHUNKS = 8      # ek document che kamal kiti chunks vachaychi (outline baki cover karto)
 MAX_BROAD_TOKENS = 450    # lamb list sathi motha uttar chalto
-MAX_EXPLAIN_TOKENS = 1600  # 'explain / describe' sathi vistrut uttar
-EXPLAIN_MAX_CHUNKS = 24   # 'explain all' sathi ek document che kamal kiti chunks vachaychi
+MAX_EXPLAIN_TOKENS = 800   # CPU var jast tokens = jast vel (1 token ~ 1 shabd-ish)  # 'explain / describe' sathi vistrut uttar
+EXPLAIN_MAX_CHUNKS = 10   # kami chunks = kami prompt = jaldi pahila shabd   # 'explain all' sathi ek document che kamal kiti chunks vachaychi
 HISTORY_MESSAGES = 6
 # Indexing chalu astana PC halat asel (CPU 100%) tar: set EMBED_THREADS=2  (kami = PC halka, pan indexing thoda slow)
 EMBED_THREADS = int(os.getenv("EMBED_THREADS", "0"))     # 0 = Ollama cha default (sagle cores)
@@ -117,7 +117,7 @@ STYLE_EXPLAIN = (
     "The person wants a full explanation. Write a clear, well-organised answer: a short intro, "
     "intro, then the details as short paragraphs or a list. Cover every relevant part of the "
     "notes (what each part is, how it works, how the parts connect, and the important numbers "
-    "or conditions), roughly 150-300 words. If their message is a short follow-up like "
+    "or conditions), roughly 100-200 words. If their message is a short follow-up like "
     "'explain me all' or 'tell me more', explain the topic of their previous question in full "
     "instead of repeating the earlier answer or restating the question. If it is unclear what "
     "they want explained, ask which topic they mean."
